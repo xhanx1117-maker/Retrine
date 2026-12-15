@@ -3,6 +3,9 @@ on:
   push:
     branches: [build/retrine-components-1.0.1]
     paths: [.github/workflows/components.yml]
+concurrency:
+  group: retrine-source-components
+  cancel-in-progress: true
 permissions:
   contents: read
 env:
@@ -17,7 +20,27 @@ jobs:
           repository: oneulddu/Retrine
           ref: 6bd3595338e3d522132772bea6f4bf9697a0302c
           persist-credentials: false
-      - uses: ./.github/actions/setup-theos
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+        with:
+          xcode-version: latest-stable
+  
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: theos/theos
+          ref: 8167f59de02fd32cf45b16bfcb1330dfa5c9974c
+          persist-credentials: false
+          path: theos
+          submodules: recursive
+      - name: Configure Xcode and GNU Make
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          command -v gmake || brew install make
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          echo 'PERL_HASH_SEED=0' >> "$GITHUB_ENV"
+          echo 'PERL_PERTURB_KEYS=0' >> "$GITHUB_ENV"
       - name: Prepare source-only build and energy-saving defaults
         run: |
           set -eu
@@ -51,10 +74,10 @@ jobs:
       - name: Compile release libraries and resources
         run: |
           set -eu
-          env -u MAKELEVEL gmake -C tweak stage SG_DRIVER=0 WIREGUARD=0
+          env -u MAKELEVEL gmake -C tweak all SG_DRIVER=0 WIREGUARD=0 TARGET_DSYMUTIL= TARGET_CODESIGN=/usr/bin/codesign TARGET_CODESIGN_FLAGS='--force -s -'
           mkdir -p parts/icons
           cp tweak/.theos/obj/spotifyglass.dylib parts/
-          cp -R "$(find tweak/.theos/_ -type d -name Retrine.bundle -print -quit)" parts/
+          cp -R "tweak/layout/Library/Application Support/Retrine.bundle" parts/
           xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -dynamiclib -fobjc-arc -Os -framework Foundation -framework Security -install_name @rpath/SpotifyGlassAppGroups.dylib -o parts/SpotifyGlassAppGroups.dylib extension/AppGroups/AppGroups.m
           cp plist/liquid-glass.plist parts/icons/Info.plist
           bash scripts/add-icons.sh parts/icons
