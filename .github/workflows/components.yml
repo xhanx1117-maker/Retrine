@@ -1,0 +1,72 @@
+name: Retrine components
+on:
+  push:
+    branches: [build/retrine-components-1.0.1]
+    paths: [.github/workflows/components.yml]
+permissions:
+  contents: read
+env:
+  THEOS: ${{ github.workspace }}/theos
+jobs:
+  compile:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: oneulddu/Retrine
+          ref: 6bd3595338e3d522132772bea6f4bf9697a0302c
+          persist-credentials: false
+      - uses: ./.github/actions/setup-theos
+      - name: Prepare source-only build and energy-saving defaults
+        run: |
+          set -eu
+          test "$(cat version.txt)" = 1.0.1
+          # No host app on CI. Omit the optional Labs flag catalogue.
+          cat > tweak/Sources/Shared/Flags/SGFlagList.m <<'EOF'
+          #import "Flags.h"
+          const SGFlagDef SGFlagTable[] = { {0} };
+          const NSUInteger SGFlagCount = 0;
+          EOF
+          python3 - <<'PY'
+          from pathlib import Path
+          f = Path('tweak/Sources/App/Onboarding/Onboarding.x')
+          s = f.read_text()
+          assert s.count('    SGCheckEnvironmentOnce();') == 1
+          f.write_text(s.replace('    SGCheckEnvironmentOnce();', '''    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+              if (![prefs objectForKey:SGKeyOnboardingSeen] && ![prefs objectForKey:SGKeyStock]) {
+                  NSDictionary *initial = @{
+                      @"spotifyglass.redesign.player.background": @0,
+                      @"spotifyglass.redesign.lyrics.fullRate": @NO,
+                      @"spotifyglass.lyricsProviders": @[],
+                      @"spotifyglass.lyricsAllTracks": @NO,
+                      @"spotifyglass.sing.prepareAhead": @NO
+                  };
+                  for (NSString *key in initial)
+                      if (![prefs objectForKey:key]) [prefs setObject:initial[key] forKey:key];
+                  SGPrefsChanged();
+              }
+              SGCheckEnvironmentOnce();'''))
+          PY
+      - name: Compile release libraries and resources
+        run: |
+          set -eu
+          env -u MAKELEVEL gmake -C tweak stage SG_DRIVER=0 WIREGUARD=0
+          mkdir -p parts/icons
+          cp tweak/.theos/obj/spotifyglass.dylib parts/
+          cp -R "$(find tweak/.theos/_ -type d -name Retrine.bundle -print -quit)" parts/
+          xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -dynamiclib -fobjc-arc -Os -framework Foundation -framework Security -install_name @rpath/SpotifyGlassAppGroups.dylib -o parts/SpotifyGlassAppGroups.dylib extension/AppGroups/AppGroups.m
+          cp plist/liquid-glass.plist parts/icons/Info.plist
+          bash scripts/add-icons.sh parts/icons
+          cp LICENSE parts/
+          otool -L parts/*.dylib
+          cd parts
+          zip -qr ../components.zip .
+          shasum -a 256 ../components.zip
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Retrine-components
+          path: components.zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
